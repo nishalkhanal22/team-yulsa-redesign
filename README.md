@@ -52,16 +52,39 @@ picked up automatically.
 
 The only deployable output is **`dist/public`**.
 
-### cPanel / shared hosting (current host — recommended for go-live)
+### cPanel / shared hosting (nestwebhost.com — recommended for go-live)
 
-The current `teamyulsa.com` server also handles email, so this is the lowest-risk move.
+The `teamyulsa.com` server also handles email, so this is the lowest-risk move: no DNS or MX
+changes, and webmail keeps working.
 
-1. Run `pnpm build`.
-2. Upload the **contents** of `dist/public` to `public_html` (File Manager or FTP). Delete the old
-   PHP files first, or move them to a backup folder outside `public_html`.
-3. `client/public/.htaccess` is copied into the build and handles 404s, compression, caching, the
-   www → non-www redirect, HTTPS, and the legacy `.php` → new-route 301s.
-4. Confirm AutoSSL / Let's Encrypt still covers `teamyulsa.com`.
+1. Run `pnpm build`. Plain `pnpm build` produces root-relative URLs (`/assets/...`) for the real
+   domain; `GITHUB_PAGES=true` is only for the Pages preview.
+2. Create the upload package (excludes the Netlify/Cloudflare-only `_headers` and `_redirects`):
+
+   ```powershell
+   $stage = "dist\cpanel"
+   Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
+   New-Item -ItemType Directory $stage | Out-Null
+   Copy-Item "dist\public\*" $stage -Recurse -Force
+   Remove-Item "$stage\_headers","$stage\_redirects","$stage\.gitkeep" -Force -ErrorAction SilentlyContinue
+   tar.exe -a -c -f dist\teamyulsa-cpanel.zip -C $stage .
+   ```
+
+3. In cPanel **File Manager**, open `public_html` and move the old site into a backup folder
+   (`../old-site-backup`), or download it first. Do not leave the old `index.php` in place.
+4. Upload `teamyulsa-cpanel.zip` into `public_html` and use **Extract** (the archive root is `.`,
+   so it extracts in place). Then delete the zip.
+5. In File Manager settings, enable **Show Hidden Files (dotfiles)** and confirm `.htaccess`
+   uploaded — it is inside the zip and handles 404s, compression, caching, the www → non-www
+   redirect, HTTPS, and the legacy `.php` → new-route 301s. Without it the old `.php` URLs 404.
+6. Confirm AutoSSL / Let's Encrypt covers both `teamyulsa.com` and `www.teamyulsa.com` before the
+   HTTPS redirect takes effect. If the certificate is not issued yet, the forced-HTTPS rule can
+   make the site unreachable — issue the certificate first.
+7. Check `https://teamyulsa.com/`, `/about`, `/services/bookkeeping`, `/contact`, a legacy URL such
+   as `/about-us.php` (should 301 to `/about`), and `https://teamyulsa.com/sitemap.xml`.
+
+The build is ~1.6 MB (183 files): HTML for 24 routes, WebP images, self-hosted fonts, JS/CSS.
+Source photos are pruned from `dist` on purpose; the optimized WebP variants are what ships.
 
 ### Cloudflare Pages
 
