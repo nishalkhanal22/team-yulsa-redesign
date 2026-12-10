@@ -76,15 +76,15 @@
       "name": "Madan Nepal",
       "role": "HR Associate",
       "note": "People operations & team support",
-      "photo": "/assets/team/opt/hr-associate-480.webp",
+      "photo": "/assets/team/hr-associate.jpeg",
       "order": 10,
       "published": true
     },
     {
-      "name": "sirbeshwar Yada",
+      "name": "sirbeshwar Yadav",
       "role": "Accounting Associate",
       "note": "Accounting operations & client support",
-      "photo": "/assets/team/opt/accounting-associate-480.webp",
+      "photo": "/assets/team/accounting-associate.jpeg",
       "order": 11,
       "published": true
     }
