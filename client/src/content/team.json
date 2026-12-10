@@ -87,13 +87,6 @@
       "photo": "/assets/team/accounting-associate.jpeg",
       "order": 11,
       "published": true
-    },
-    {
-      "name": "nishal khanal",
-      "role": "social media manager",
-      "photo": "/assets/team/teamyulsalogo.jpeg",
-      "order": 13,
-      "published": true
     }
   ]
 }
