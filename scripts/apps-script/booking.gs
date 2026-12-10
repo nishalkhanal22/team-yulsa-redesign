@@ -4,10 +4,8 @@
  * SETUP (once):
  *   1. Paste this whole file into Code.gs (replace everything).
  *   2. Services (+) → add "Calendar API" (the advanced service, not CalendarApp).
- *   3. Deploy → New deployment → Web app
- *        Execute as: Me
- *        Who has access: Anyone
- *   4. Put the /exec URL into BRAND.bookingEndpoint in client/src/lib/siteData.ts.
+ *   3. Run installReminderTrigger() once and approve the permissions.
+ *   4. Deploy → Manage deployments → Edit → Version: New version → Deploy.
  *
  * The site sends: { name, email, company, service, date, time, timeZone, message }
  * where date is YYYY-MM-DD and time is 24-hour HH:mm in the visitor's IANA zone.
@@ -15,6 +13,16 @@
 
 const CALENDAR_ID = "yulsaadvisors@gmail.com";
 const BOOKING_DURATION_MINUTES = 30;
+
+// Reminder emails sent to the client (not to the team calendar, which Google
+// handles with the event's own reminders block).
+const REMINDER_60_MINUTES = 60;
+const REMINDER_10_MINUTES = 10;
+
+// A reminder is sent once, when the call is this many minutes away. The window
+// is generous because time-driven triggers can run a little late.
+const REMINDER_60_EARLIEST_LEFT = 40; // do not send "in an hour" if only 30 min left
+const REMINDER_10_WINDOW = 12;        // send up to 12 minutes before
 
 /**
  * Simple browser test.
@@ -196,14 +204,26 @@ function createDiscoveryCall(data) {
         }
       ],
 
-      // 1 hour before by email, 5 minutes before as a popup.
-      // Remove this block to use the calendar's default notifications instead.
+      // Reminders for the team calendar. The client gets their own emails from
+      // sendClientReminders() below, because Google does not let us push
+      // reminder timings onto a guest's calendar.
       reminders: {
         useDefault: false,
         overrides: [
           { method: "email", minutes: 60 },
           { method: "popup", minutes: 5 }
         ]
+      },
+
+      // Private markers let the reminder job find these events and remember
+      // which emails have already gone out. They are invisible to the client.
+      extendedProperties: {
+        private: {
+          yulsaBooking: "1",
+          clientName: name,
+          clientEmail: email,
+          clientTz: timeZone
+        }
       },
 
       conferenceData: {
@@ -236,6 +256,231 @@ function createDiscoveryCall(data) {
     lock.releaseLock();
   }
 }
+
+/* --------------------------------------------------------------------------
+ * Client reminder emails
+ *
+ * Google sends the invitation, but a guest's reminder timings are controlled by
+ * the guest's own calendar settings. This job scans the team calendar every
+ * minute and emails the client at the times we promise, regardless of which
+ * email provider they use.
+ * ------------------------------------------------------------------------ */
+
+/**
+ * Runs on a 1-minute trigger. Sends the 60-minute and 10-minute emails once.
+ */
+function sendClientReminders() {
+  const now = new Date();
+  const horizon = new Date(now.getTime() + (REMINDER_60_MINUTES + 5) * 60000);
+
+  const response = Calendar.Events.list(CALENDAR_ID, {
+    timeMin: now.toISOString(),
+    timeMax: horizon.toISOString(),
+    singleEvents: true,
+    orderBy: "startTime",
+    showDeleted: false,
+    maxResults: 100,
+    privateExtendedProperty: "yulsaBooking=1"
+  });
+
+  const events = response.items || [];
+  const log = [];
+
+  events.forEach(function (event) {
+    try {
+      const outcome = remindForEvent_(event, now);
+      if (outcome) log.push(outcome);
+    } catch (error) {
+      console.error("Reminder failed for " + event.id + ": " + error.message);
+    }
+  });
+
+  if (log.length > 0) console.log(log.join("\n"));
+  return log;
+}
+
+/**
+ * Decides which reminder (if any) an event is due for, sends it, and records it.
+ */
+function remindForEvent_(event, now) {
+  if (event.status === "cancelled") return null;
+  if (!event.start || !event.start.dateTime) return null;
+
+  const startMs = new Date(event.start.dateTime).getTime();
+  const minutesLeft = (startMs - now.getTime()) / 60000;
+
+  if (minutesLeft <= 0) return null;
+
+  const props = (event.extendedProperties && event.extendedProperties.private) || {};
+  const to = props.clientEmail || (event.attendees && event.attendees[0] && event.attendees[0].email);
+  if (!to) return null;
+
+  const name = props.clientName || "there";
+  const timeZone = props.clientTz || event.start.timeZone || "UTC";
+  const meetLink = findMeetLink_(event);
+  const whenText = describeTime_(new Date(startMs), timeZone);
+
+  if (!props.remind60Sent && minutesLeft <= REMINDER_60_MINUTES + 1 && minutesLeft > REMINDER_60_EARLIEST_LEFT) {
+    sendReminderEmail_(to, "hour", name, whenText, timeZone, meetLink, REMINDER_60_MINUTES, event);
+    return "sent 60-minute reminder to " + to + " (" + Math.round(minutesLeft) + " min left)";
+  }
+
+  if (!props.remind10Sent && minutesLeft <= REMINDER_10_WINDOW) {
+    sendReminderEmail_(to, "soon", name, whenText, timeZone, meetLink, REMINDER_10_MINUTES, event);
+    return "sent 10-minute reminder to " + to + " (" + Math.round(minutesLeft) + " min left)";
+  }
+
+  return null;
+}
+
+/**
+ * Sends one reminder email and marks the event so it is never sent twice.
+ */
+function sendReminderEmail_(to, kind, name, whenText, timeZone, meetLink, minutes, event) {
+  const firstName = String(name).split(/\s+/)[0];
+  const subject =
+    kind === "hour"
+      ? "Your Team Yulsa call is in about an hour"
+      : "Your Team Yulsa call starts in " + minutes + " minutes";
+
+  const intro =
+    kind === "hour"
+      ? "Just a reminder that your discovery call with Team Yulsa starts in about an hour."
+      : "Your discovery call with Team Yulsa starts in " + minutes + " minutes.";
+
+  const link = meetLink || "";
+
+  const body =
+    "Hi " + firstName + ",\n\n" +
+    intro + "\n\n" +
+    whenText + "\n" +
+    "Duration: " + BOOKING_DURATION_MINUTES + " minutes\n" +
+    "Your timezone: " + timeZone + "\n\n" +
+    (link
+      ? "Join the Google Meet:\n" + link + "\n\n"
+      : "We will send the meeting link before the call.\n\n") +
+    "Need to move it? Just reply to this email.\n\n" +
+    "— Team Yulsa";
+
+  const htmlBody =
+    '<div style="font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.55;color:#1a2438;max-width:520px">' +
+      "<p>Hi " + escapeHtml_(firstName) + ",</p>" +
+      "<p>" + escapeHtml_(intro) + "</p>" +
+      '<p style="margin:18px 0">' +
+        "<strong>" + escapeHtml_(whenText) + "</strong><br>" +
+        '<span style="color:#52607a">' + BOOKING_DURATION_MINUTES + " minutes · " + escapeHtml_(timeZone) + "</span>" +
+      "</p>" +
+      (link
+        ? '<p style="margin:22px 0"><a href="' + escapeHtml_(link) + '" ' +
+          'style="background:#0a6b4d;color:#ffffff;text-decoration:none;padding:12px 22px;border-radius:8px;display:inline-block;font-weight:600">Join the Google Meet</a></p>' +
+          '<p style="color:#52607a;font-size:13px;word-break:break-all">' + escapeHtml_(link) + "</p>"
+        : "") +
+      '<p style="color:#52607a">Need to move it? Just reply to this email.</p>' +
+      "<p>— Team Yulsa</p>" +
+    "</div>";
+
+  MailApp.sendEmail({
+    to: to,
+    subject: subject,
+    body: body,
+    htmlBody: htmlBody,
+    name: "Team Yulsa",
+    replyTo: CALENDAR_ID
+  });
+
+  const marker = kind === "hour" ? "remind60Sent" : "remind10Sent";
+
+  Calendar.Events.patch(
+    {
+      extendedProperties: {
+        private: (function () {
+          const p = {};
+          p[marker] = new Date().toISOString();
+          return p;
+        })()
+      }
+    },
+    CALENDAR_ID,
+    event.id,
+    { sendUpdates: "none" }
+  );
+}
+
+/* --------------------------------------------------------------------------
+ * Trigger management
+ * ------------------------------------------------------------------------ */
+
+/**
+ * Run this once from the editor. It replaces any existing reminder trigger with
+ * a fresh 1-minute one, so running it twice is safe.
+ */
+function installReminderTrigger() {
+  ScriptApp.getProjectTriggers().forEach(function (trigger) {
+    if (trigger.getHandlerFunction() === "sendClientReminders") {
+      ScriptApp.deleteTrigger(trigger);
+    }
+  });
+
+  ScriptApp.newTrigger("sendClientReminders")
+    .timeBased()
+    .everyMinutes(1)
+    .create();
+
+  console.log("Reminder trigger installed: every 1 minute.");
+}
+
+/**
+ * Run to stop all client reminder emails.
+ */
+function removeReminderTrigger() {
+  let removed = 0;
+
+  ScriptApp.getProjectTriggers().forEach(function (trigger) {
+    if (trigger.getHandlerFunction() === "sendClientReminders") {
+      ScriptApp.deleteTrigger(trigger);
+      removed++;
+    }
+  });
+
+  console.log("Removed " + removed + " reminder trigger(s).");
+}
+
+/**
+ * Dry run: shows what would be sent right now, without sending anything.
+ */
+function previewDueReminders() {
+  const now = new Date();
+  const horizon = new Date(now.getTime() + (REMINDER_60_MINUTES + 5) * 60000);
+
+  const response = Calendar.Events.list(CALENDAR_ID, {
+    timeMin: now.toISOString(),
+    timeMax: horizon.toISOString(),
+    singleEvents: true,
+    orderBy: "startTime",
+    showDeleted: false,
+    privateExtendedProperty: "yulsaBooking=1"
+  });
+
+  const lines = (response.items || []).map(function (event) {
+    const props = (event.extendedProperties && event.extendedProperties.private) || {};
+    const startMs = new Date(event.start.dateTime).getTime();
+    const left = Math.round((startMs - now.getTime()) / 60000);
+
+    return [
+      event.summary,
+      "  starts in " + left + " min",
+      "  client: " + (props.clientEmail || "?"),
+      "  60-min sent: " + (props.remind60Sent ? "yes" : "no"),
+      "  10-min sent: " + (props.remind10Sent ? "yes" : "no")
+    ].join("\n");
+  });
+
+  console.log(lines.length ? lines.join("\n\n") : "No bookings in the next 65 minutes.");
+}
+
+/* --------------------------------------------------------------------------
+ * Time conversion helpers
+ * ------------------------------------------------------------------------ */
 
 /**
  * Converts a visitor's date/time/timezone into an exact JavaScript Date.
@@ -333,6 +578,14 @@ function findMeetLink_(event) {
 
 function clean_(value) {
   return String(value == null ? "" : value).trim();
+}
+
+function escapeHtml_(value) {
+  return String(value == null ? "" : value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
 function bookingError_(message, code) {
