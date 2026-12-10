@@ -100,10 +100,10 @@ export default function About() {
             </div>
           </div>
 
-          {/* ── Team photos: single horizontal row ── */}
-          <div className="flex gap-4 overflow-x-auto pb-3 snap-x snap-mandatory">
+          {/* ── Team photos: responsive grid so every specialist is visible ── */}
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
             {TEAM.map((m) => (
-              <figure key={m.name} className="group relative shrink-0 w-[150px] md:w-[170px] overflow-hidden rounded-lg reveal snap-start">
+              <figure key={m.name} className="group relative overflow-hidden rounded-lg reveal">
                 <img
                   src={teamPhoto(m, 480)}
                   srcSet={`${teamPhoto(m, 160)} 160w, ${teamPhoto(m, 480)} 480w`}
