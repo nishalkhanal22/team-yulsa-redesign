@@ -22,7 +22,7 @@ const REMINDER_10_MINUTES = 10;
 // A reminder is sent once, when the call is this many minutes away. The window
 // is generous because time-driven triggers can run a little late.
 const REMINDER_60_EARLIEST_LEFT = 40; // do not send "in an hour" if only 30 min left
-const REMINDER_10_WINDOW = 12;        // send up to 12 minutes before
+const REMINDER_10_WINDOW = 11;        // fire as soon as the call is under 11 minutes away
 
 /**
  * Simple browser test.
